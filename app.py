@@ -1,0 +1,120 @@
+"""B 站歌曲音高分析 - Flask 服务。"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+
+from flask import Flask, jsonify, request, send_from_directory
+
+from analyzer import AnalysisError, analyze, validate_url, MODES
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app = Flask(
+    __name__,
+    static_folder=os.path.join(BASE_DIR, "static"),
+    static_url_path="/static",
+)
+
+STEPS = ["解析视频", "下载音频", "检测音高", "生成结果"]
+JOB_TTL = 3600  # 结果保留 1 小时
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _update(job_id: str, **fields) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(fields, updatedAt=time.time())
+
+
+def _prune() -> None:
+    now = time.time()
+    with JOBS_LOCK:
+        stale = [k for k, v in JOBS.items()
+                 if v["status"] in ("done", "error") and now - v["updatedAt"] > JOB_TTL]
+        for key in stale:
+            JOBS.pop(key, None)
+
+
+def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
+    def on_download(ratio: float) -> None:
+        _update(job_id, step=1, stepName=STEPS[1], progress=round(4 + ratio * 42, 1),
+                message=f"正在下载音频… {int(ratio * 100)}%")
+
+    def on_pitch(ratio: float) -> None:
+        _update(job_id, step=2, stepName=STEPS[2], progress=round(50 + ratio * 45, 1),
+                message="正在逐帧检测音高…")
+
+    try:
+        _update(job_id, step=0, stepName=STEPS[0], progress=2, message="正在解析视频信息…")
+        result = analyze(url, cookies, mode=mode, on_download=on_download, on_pitch=on_pitch)
+        _update(job_id, status="done", step=3, stepName=STEPS[3], progress=100,
+                message="分析完成", result=result)
+    except AnalysisError as exc:
+        _update(job_id, status="error", error=str(exc), message=str(exc), progress=100)
+    except Exception as exc:  # noqa: BLE001 - 兜底，避免线程静默退出
+        app.logger.exception("分析任务失败")
+        _update(job_id, status="error", error=f"分析失败：{exc}", message="分析失败", progress=100)
+
+
+@app.get("/")
+def index():
+    response = send_from_directory(app.static_folder, "index.html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/health")
+def health():
+    return jsonify({"status": "ok"})
+
+
+@app.post("/api/analyze")
+def create_job():
+    payload = request.get_json(silent=True) or {}
+    try:
+        url = validate_url(payload.get("url", ""))
+    except AnalysisError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    cookies = payload.get("cookies") or ""
+    if not isinstance(cookies, str):
+        cookies = ""
+    mode = payload.get("mode") or "melody"
+    if mode not in MODES:
+        mode = "melody"
+
+    _prune()
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "status": "running",
+            "step": 0,
+            "stepName": STEPS[0],
+            "progress": 1,
+            "message": "任务已创建…",
+            "createdAt": time.time(),
+            "updatedAt": time.time(),
+        }
+    threading.Thread(target=_run_job, args=(job_id, url, cookies, mode), daemon=True).start()
+    return jsonify({"jobId": job_id})
+
+
+@app.get("/api/job/<job_id>")
+def get_job(job_id: str):
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        job = dict(job) if job else None
+    if job is None:
+        return jsonify({"error": "任务不存在或已过期。"}), 404
+    job.pop("createdAt", None)
+    job.pop("updatedAt", None)
+    return jsonify(job)
+
+
+if __name__ == "__main__":
+    print("音高分析服务已启动： http://127.0.0.1:8000")
+    app.run(host="0.0.0.0", port=8000, threaded=True)

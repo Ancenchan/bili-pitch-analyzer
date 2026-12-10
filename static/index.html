@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffe4e9">
+<title>B站音高分析 · Pitch Analyzer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">♪</span> B站音高分析</div>
+  <span class="tagline">PITCH ANALYZER</span>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="eyebrow">VOCAL &amp; MELODY RANGE</p>
+    <h1>把一首歌，拆成<em>音高曲线</em></h1>
+    <p class="sub">粘贴 B 站链接，自动下载音频并逐帧检测整首歌的音高：音域、最高音、最低音与音高分布。</p>
+  </section>
+
+  <section class="panel">
+    <form id="form">
+      <div class="formrow">
+        <input id="url" class="url" type="text" required autocomplete="off"
+               placeholder="粘贴 B 站链接，如 https://www.bilibili.com/video/BV1xx411c7mD">
+        <button id="submit" type="submit">开始分析</button>
+      </div>
+      <p class="hint">支持 BV / av / b23.tv 短链，一次分析一个视频；建议时长 20 分钟以内。</p>
+
+      <div class="mode-row">
+        <span class="mode-label">分析模式</span>
+        <div class="seg-group" id="modeGroup">
+          <button type="button" class="seg-btn active" data-mode="melody">人声 / 主旋律优先</button>
+          <button type="button" class="seg-btn" data-mode="full">全频段原声</button>
+        </div>
+      </div>
+      <p class="hint">人声优先会滤掉低频贝斯与鼓点，更接近演唱音域；全频段保留伴奏，结果会偏向低音。</p>
+
+      <details class="cookie-section">
+        <summary>Cookie（可选 · 仅需登录的视频）</summary>
+        <textarea id="cookies" spellcheck="false" placeholder="只粘贴 SESSDATA 的值即可，不用整份 cookies.txt"></textarea>
+        <p class="hint" style="margin-top:8px">获取：登录 B 站 → F12 → Application（应用）→ Cookies → https://www.bilibili.com → 复制 <b>SESSDATA</b> 的 Value。仅保存在本机浏览器。</p>
+      </details>
+    </form>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section id="progressPanel" class="progress-panel" hidden>
+    <div class="steps" id="steps"></div>
+    <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+    <div class="progress-meta"><span id="progressMessage">准备中…</span><span id="progressPercent">0%</span></div>
+  </section>
+
+  <section id="result" class="result" hidden>
+    <div class="song-card">
+      <img id="thumb" class="thumb" alt="" referrerpolicy="no-referrer" loading="lazy">
+      <div class="song-info">
+        <h2 id="title"></h2>
+        <p id="songMeta" class="song-meta"></p>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><span class="stat-label">音域（P5–P95）</span><strong id="statRange" class="stat-value"></strong><span id="statRangeSub" class="stat-sub"></span></div>
+      <div class="stat"><span class="stat-label">最高音</span><strong id="statHigh" class="stat-value"></strong><span id="statHighSub" class="stat-sub"></span></div>
+      <div class="stat"><span class="stat-label">最低音</span><strong id="statLow" class="stat-value"></strong><span id="statLowSub" class="stat-sub"></span></div>
+      <div class="stat"><span class="stat-label">平均音高</span><strong id="statMean" class="stat-value"></strong><span id="statMeanSub" class="stat-sub"></span></div>
+    </div>
+
+    <section class="card chart-card">
+      <div class="card-head">
+        <h2>音高曲线</h2>
+        <span id="chartMeta" class="card-meta"></span>
+      </div>
+      <canvas id="pitchChart" aria-label="音高随时间变化曲线"></canvas>
+      <p class="chart-legend">横轴：时间 · 纵轴：音高（科学音高记号）· 纵向浅线为每个八度的 C</p>
+    </section>
+
+    <div class="two-col">
+      <section class="card">
+        <div class="card-head"><h2>音高出现次数</h2><span class="card-meta">Top 14</span></div>
+        <div id="noteBars" class="bars"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>12 音级分布</h2><span class="card-meta">最常见：<b id="topPitchClass">–</b></span></div>
+        <div id="pcChart" class="pc-chart"></div>
+      </section>
+    </div>
+
+    <p class="footnote">音高检测基于 pYIN 算法逐帧估计基频。混音、和声与伴奏会让结果偏向最突出的声部，数值仅供学习与参考，并非严格的乐理调性分析。</p>
+  </section>
+
+  <p class="foot">请仅分析你有权使用的内容，并遵守 B 站服务条款与著作权相关规定。<br>分析在本地服务完成，音频不会长期保存。</p>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
