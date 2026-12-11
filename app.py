@@ -60,9 +60,25 @@ def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
         _update(job_id, status="error", error=f"分析失败：{exc}", message="分析失败", progress=100)
 
 
+@app.before_request
+def handle_preflight():
+    """GitHub Pages 等跨域页面会先发 OPTIONS 预检。"""
+    if request.method == "OPTIONS":
+        return ("", 204)
+
+
+@app.after_request
+def add_cors_headers(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Max-Age"] = "86400"
+    return response
+
+
 @app.get("/")
 def index():
-    response = send_from_directory(app.static_folder, "index.html")
+    response = send_from_directory(BASE_DIR, "index.html")
     response.headers["Cache-Control"] = "no-store"
     return response
 

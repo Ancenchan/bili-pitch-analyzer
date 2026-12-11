@@ -1,4 +1,8 @@
 const form = document.querySelector("#form");
+// 本地运行时走同源 Flask 接口；GitHub Pages 上指向 Render 后端
+const API_BASE = ["localhost", "127.0.0.1"].includes(location.hostname)
+  ? ""
+  : "https://bili-pitch-analyzer.onrender.com";
 const urlInput = document.querySelector("#url");
 const submitBtn = document.querySelector("#submit");
 const statusBox = document.querySelector("#status");
@@ -96,7 +100,7 @@ form.addEventListener("submit", async (event) => {
   setBusy(true);
 
   try {
-    const res = await fetch("/api/analyze", {
+    const res = await fetch(`${API_BASE}/api/analyze`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url, cookies: cookiesInput.value.trim(), mode }),
@@ -113,7 +117,7 @@ form.addEventListener("submit", async (event) => {
 
 async function poll(jobId) {
   try {
-    const res = await fetch(`/api/job/${jobId}`);
+    const res = await fetch(`${API_BASE}/api/job/${jobId}`);
     const job = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(job.error || "查询任务失败。");
 
