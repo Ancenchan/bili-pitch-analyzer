@@ -18,8 +18,8 @@
 <main>
   <section class="hero">
     <p class="eyebrow">VOCAL &amp; MELODY RANGE</p>
-    <h1>把一首歌，拆成<em>音高曲线</em></h1>
-    <p class="sub">粘贴 B 站链接，自动下载音频并逐帧检测整首歌的音高：音域、最高音、最低音与音高分布。</p>
+    <h1>把一首歌，拆成<em>音高块状图</em></h1>
+    <p class="sub">粘贴 B 站链接，自动下载音频并逐帧检测整首歌的音高：音域、最高音、最低音与音高分布。可选 AI 分离人声，只看纯人声的最高音。</p>
   </section>
 
   <section class="panel">
@@ -36,9 +36,10 @@
         <div class="seg-group" id="modeGroup">
           <button type="button" class="seg-btn active" data-mode="melody">人声 / 主旋律优先</button>
           <button type="button" class="seg-btn" data-mode="full">全频段原声</button>
+          <button type="button" class="seg-btn" data-mode="vocals">AI 分离人声</button>
         </div>
       </div>
-      <p class="hint">人声优先会滤掉低频贝斯与鼓点，更接近演唱音域；全频段保留伴奏，结果会偏向低音。</p>
+      <p class="hint">人声优先会滤掉低频贝斯与鼓点，更接近演唱音域；全频段保留伴奏，结果会偏向低音；AI 分离人声会用模型真正剥离伴奏，只检测纯人声的最高音（首次使用需下载约 158 MB 模型，分离较慢）。</p>
 
       <details class="cookie-section">
         <summary>Cookie（可选 · 仅需登录的视频）</summary>
@@ -77,7 +78,7 @@
         <span id="chartMeta" class="card-meta"></span>
       </div>
       <canvas id="pitchChart" aria-label="音高随时间变化的块状图"></canvas>
-      <p class="chart-legend">横轴：时间 · 纵轴：音高（科学音高记号）· 每个方块代表一小段时间内的主导音高，深红块与虚线为最高音</p>
+      <p class="chart-legend">横轴：时间 · 纵轴：音高（科学音高记号）· 每个方块代表一小段时间内的主导音高 · 整行淡红色带与深红块标出最高音，虚线为其音高位置</p>
     </section>
 
     <div class="two-col">

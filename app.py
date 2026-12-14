@@ -19,6 +19,7 @@ app = Flask(
 )
 
 STEPS = ["解析视频", "下载音频", "检测音高", "生成结果"]
+STEPS_VOCALS = ["解析视频", "下载音频", "人声分离", "检测音高", "生成结果"]
 JOB_TTL = 3600  # 结果保留 1 小时
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
@@ -40,19 +41,39 @@ def _prune() -> None:
 
 
 def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
+    steps = STEPS_VOCALS if mode == "vocals" else STEPS
+    vocals = mode == "vocals"
+
     def on_download(ratio: float) -> None:
-        _update(job_id, step=1, stepName=STEPS[1], progress=round(4 + ratio * 42, 1),
+        upper = 32 if vocals else 42
+        _update(job_id, step=1, stepName=steps[1],
+                progress=round(4 + ratio * (upper - 4), 1),
                 message=f"正在下载音频… {int(ratio * 100)}%")
 
+    def on_model(ratio: float) -> None:
+        _update(job_id, step=2, stepName=steps[2],
+                progress=round(34 + ratio * 5, 1),
+                message=f"首次使用，正在下载人声分离模型… {int(ratio * 100)}%")
+
+    def on_separate(ratio: float) -> None:
+        _update(job_id, step=2, stepName=steps[2],
+                progress=round(39 + ratio * 26, 1),
+                message=f"正在分离人声与伴奏… {int(ratio * 100)}%")
+
     def on_pitch(ratio: float) -> None:
-        _update(job_id, step=2, stepName=STEPS[2], progress=round(50 + ratio * 45, 1),
+        pitch_step = 3 if vocals else 2
+        start, span = (66, 29) if vocals else (50, 45)
+        _update(job_id, step=pitch_step, stepName=steps[pitch_step],
+                progress=round(start + ratio * span, 1),
                 message="正在逐帧检测音高…")
 
     try:
-        _update(job_id, step=0, stepName=STEPS[0], progress=2, message="正在解析视频信息…")
-        result = analyze(url, cookies, mode=mode, on_download=on_download, on_pitch=on_pitch)
-        _update(job_id, status="done", step=3, stepName=STEPS[3], progress=100,
-                message="分析完成", result=result)
+        _update(job_id, step=0, stepName=steps[0], progress=2, message="正在解析视频信息…")
+        result = analyze(url, cookies, mode=mode, on_download=on_download,
+                         on_pitch=on_pitch, on_separate=on_separate, on_model=on_model)
+        done_step = 4 if vocals else 3
+        _update(job_id, status="done", step=done_step, stepName=steps[done_step],
+                progress=100, message="分析完成", result=result)
     except AnalysisError as exc:
         _update(job_id, status="error", error=str(exc), message=str(exc), progress=100)
     except Exception as exc:  # noqa: BLE001 - 兜底，避免线程静默退出

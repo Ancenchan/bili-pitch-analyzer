@@ -168,7 +168,8 @@ function renderResult(result) {
   const metaParts = [];
   if (video.uploader) metaParts.push(video.uploader);
   if (video.duration) metaParts.push(`时长 ${fmtTime(video.duration)}`);
-  metaParts.push(result.mode === "full" ? "全频段" : "人声优先");
+  const modeLabels = { full: "全频段", vocals: "AI 分离人声", melody: "人声优先" };
+  metaParts.push(modeLabels[result.mode] || "人声优先");
   if (summary.voicedRatio != null) metaParts.push(`有效检测 ${summary.voicedRatio}%`);
   document.querySelector("#songMeta").textContent = metaParts.join(" · ");
 
@@ -324,6 +325,15 @@ function drawPitchChart() {
   if (!present.length) return;
   let minMidi = Math.min(...present);
   let maxMidi = Math.max(...present);
+
+  // 最高音以统计卡片的口径为准，与右上角"最高音"保持一致
+  const summary = lastResult.summary || {};
+  const peakMidi = summary.highestMidi != null
+    ? summary.highestMidi
+    : Math.round(maxMidi);
+  // 保证最高音一定在纵轴范围内
+  maxMidi = Math.max(maxMidi, peakMidi);
+
   let lo = Math.floor(minMidi / 12) * 12;
   let hi = Math.ceil(maxMidi / 12) * 12;
   if (hi - lo < 24) {
@@ -331,9 +341,12 @@ function drawPitchChart() {
     lo = Math.floor((mid - 12) / 12) * 12;
     hi = lo + 48;
   }
+  // 最高音那一行上方留一行空间给标注
+  if (peakMidi >= hi) hi += 12;
 
   const y = (m) => pad.t + ((hi - m) / (hi - lo)) * (H - pad.t - pad.b);
   const x = (i) => pad.l + ((i + 0.5) / n) * (W - pad.l - pad.r);
+  const xTime = (sec) => pad.l + (sec / Math.max(duration, 0.001)) * (W - pad.l - pad.r);
 
   // 八度横向参考线（每个 C）
   ctx.font = '10px "Noto Sans SC", system-ui, sans-serif';
@@ -368,90 +381,115 @@ function drawPitchChart() {
 
   // 音高块：每个方块代表一段持续音高
   const blocks = buildPitchBlocks(values);
-  if (!blocks.length) return;
-
   const step = (W - pad.l - pad.r) / n;
   const semitoneHeight = (H - pad.t - pad.b) / (hi - lo);
   const blockHeight = Math.max(4, Math.min(semitoneHeight * 0.8, 14));
-  const topMidi = blocks.reduce((value, block) => Math.max(value, block.midi), -Infinity);
 
-  const drawBlock = (block, fill, stroke) => {
-    const left = Math.max(pad.l, x(block.start) - step / 2);
-    const right = Math.min(W - pad.r, x(block.end) + step / 2);
-    const width = Math.max(2, right - left - 1);
-    const top = y(block.midi) - blockHeight / 2;
-    const radius = Math.min(3, blockHeight / 2, width / 2);
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(left, top, width, blockHeight, radius);
-    else ctx.rect(left, top, width, blockHeight);
-    ctx.fillStyle = fill;
-    ctx.fill();
-    if (stroke) {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-  };
+  const blockLeft = (b) => Math.max(pad.l, x(b.start) - step / 2);
+  const blockRight = (b) => Math.min(W - pad.r, x(b.end) + step / 2);
 
-  for (const block of blocks) {
-    drawBlock(block, "rgba(255, 143, 163, 0.5)", "rgba(255, 143, 163, 0.9)");
-  }
-  // 最高音用更深的颜色强调
-  for (const block of blocks) {
-    if (block.midi === topMidi) drawBlock(block, "rgba(224, 72, 95, 0.8)", "#d9425f");
+  // ★ 最高音整行高亮带：让最高音一眼可见，不再只是一个点
+  if (blocks.length) {
+    const peakY = y(peakMidi);
+    const bandH = Math.max(18, semitoneHeight * 2.2);
+    ctx.fillStyle = "rgba(224, 72, 95, 0.10)";
+    ctx.fillRect(pad.l, peakY - bandH / 2, W - pad.l - pad.r, bandH);
   }
 
-  // 最高音参考线与标注
-  const topY = y(topMidi);
-  ctx.save();
-  ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = "rgba(217, 66, 95, 0.45)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(pad.l, topY);
-  ctx.lineTo(W - pad.r, topY);
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.font = '9px "Noto Sans SC", system-ui, sans-serif';
-  ctx.textAlign = "right";
-  ctx.textBaseline = "bottom";
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-  const topLabel = `最高 ${midiNote(topMidi)}`;
-  ctx.strokeText(topLabel, W - pad.r, topY - 3);
-  ctx.fillStyle = "#d9425f";
-  ctx.fillText(topLabel, W - pad.r, topY - 3);
-
-  // 最高音块上方再标一次音名，避免视线跳到右侧
-  ctx.textAlign = "center";
+  // 普通音高块
   for (const block of blocks) {
-    if (block.midi !== topMidi) continue;
-    const left = Math.max(pad.l, x(block.start) - step / 2);
-    const right = Math.min(W - pad.r, x(block.end) + step / 2);
-    const labelX = (left + right) / 2;
-    const labelY = Math.max(pad.t + 8, topY - blockHeight / 2 - 5);
-    ctx.strokeText(midiNote(topMidi), labelX, labelY);
-    ctx.fillText(midiNote(topMidi), labelX, labelY);
+    if (block.midi === peakMidi) continue; // 最高音块单独画，确保盖在上层
+    drawRoundRect(ctx, blockLeft(block), y(block.midi) - blockHeight / 2,
+      Math.max(2, blockRight(block) - blockLeft(block) - 1), blockHeight,
+      "rgba(255, 143, 163, 0.5)", "rgba(255, 143, 163, 0.9)");
   }
 
-  // 持续较长的块直接标出音名
+  // 最长持续音名标注（非最高音）
   ctx.font = '8px "Noto Sans SC", system-ui, sans-serif';
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.lineWidth = 3;
   for (const block of blocks) {
-    const left = Math.max(pad.l, x(block.start) - step / 2);
-    const right = Math.min(W - pad.r, x(block.end) + step / 2);
-    if (right - left < 22) continue;
-    const label = midiNote(block.midi);
-    const centerX = (left + right) / 2;
-    const centerY = y(block.midi);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-    ctx.strokeText(label, centerX, centerY);
-    ctx.fillStyle = "#8f3048";
-    ctx.fillText(label, centerX, centerY);
+    if (block.midi === peakMidi) continue;
+    const width = blockRight(block) - blockLeft(block);
+    if (width < 22) continue;
+    const cx = (blockLeft(block) + blockRight(block)) / 2;
+    const cy = y(block.midi);
+    strokeAndFillText(ctx, midiNote(block.midi), cx, cy, "#8f3048", "rgba(255,255,255,0.85)", 3);
   }
+
+  // ★ 最高音块：醒目的深红大色块（与统计卡片同口径）
+  const peakBlocks = blocks.filter((b) => b.midi === peakMidi);
+  for (const block of peakBlocks) {
+    drawRoundRect(ctx, blockLeft(block), y(peakMidi) - blockHeight / 2,
+      Math.max(6, blockRight(block) - blockLeft(block) - 1), blockHeight,
+      "rgba(224, 72, 95, 0.9)", "#b32d47");
+  }
+
+  // ★ 用后端提供的时间区间补画最高音标记：即使中位数曲线把最高音抹平，
+  //   这里也能在它真实出现的时间段画出醒目的大色块。
+  const peakSegments = summary.highestSegments || [];
+  for (const seg of peakSegments) {
+    const left = Math.max(pad.l, xTime(seg.start));
+    const right = Math.min(W - pad.r, xTime(seg.end));
+    const w = Math.max(7, right - left);
+    drawRoundRect(ctx, left, y(peakMidi) - blockHeight / 2, w, blockHeight,
+      "rgba(224, 72, 95, 0.95)", "#a3273f");
+  }
+
+  // 最高音虚线参考线 + 整行标注
+  const peakY = y(peakMidi);
+  ctx.save();
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = "rgba(217, 66, 95, 0.7)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(pad.l, peakY);
+  ctx.lineTo(W - pad.r, peakY);
+  ctx.stroke();
+  ctx.restore();
+
+  const peakLabel = summary.highest?.note
+    ? `最高音 ${summary.highest.note}`
+    : `最高音 ${midiNote(peakMidi)}`;
+  ctx.font = 'bold 11px "Noto Sans SC", system-ui, sans-serif';
+  ctx.textAlign = "right";
+  ctx.textBaseline = "bottom";
+  strokeAndFillText(ctx, peakLabel, W - pad.r - 2, peakY - blockHeight / 2 - 4,
+    "#b32d47", "rgba(255,255,255,0.95)", 3.5);
+
+  // 最高音块上方标注音名
+  ctx.font = 'bold 9px "Noto Sans SC", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  const label = midiNote(peakMidi);
+  for (const block of peakBlocks) {
+    const cx = (blockLeft(block) + blockRight(block)) / 2;
+    const ly = Math.max(pad.t + 8, peakY - blockHeight / 2 - 5);
+    strokeAndFillText(ctx, label, cx, ly, "#b32d47", "rgba(255,255,255,0.95)", 3);
+  }
+}
+
+/* 画圆角矩形音高块 */
+function drawRoundRect(ctx, left, top, width, height, fill, stroke) {
+  ctx.beginPath();
+  const radius = Math.min(3, height / 2, width / 2);
+  if (ctx.roundRect) ctx.roundRect(left, top, width, height, radius);
+  else ctx.rect(left, top, width, height);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+
+/* 带白边的文字，保证在色块上清晰 */
+function strokeAndFillText(ctx, text, x, y, color, strokeColor, lineWidth) {
+  ctx.lineWidth = lineWidth || 3;
+  ctx.strokeStyle = strokeColor || "rgba(255,255,255,0.9)";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
 }
 
 let resizeTimer = null;

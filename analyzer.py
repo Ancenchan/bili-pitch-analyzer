@@ -27,7 +27,8 @@ TIMELINE_POINTS = 900        # 返回给前端的音高曲线点数
 
 MODE_MELODY = "melody"
 MODE_FULL = "full"
-MODES = (MODE_MELODY, MODE_FULL)
+MODE_VOCALS = "vocals"  # AI 人声分离后只检测人声
+MODES = (MODE_MELODY, MODE_FULL, MODE_VOCALS)
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -148,11 +149,15 @@ def download_audio(url: str, workdir: str, cookies_text: str = "", on_progress=N
     return info, src
 
 
-def to_wav(src: str, dst: str) -> None:
-    """统一转成 22.05 kHz 单声道 wav，供 librosa 读取。"""
+def to_wav(src: str, dst: str, *, sr: int = SAMPLE_RATE, channels: int = 1) -> None:
+    """转成 wav 供后续处理。
+
+    默认 22.05 kHz 单声道供 librosa/pYIN 读取；
+    人声分离模式用 44.1 kHz 立体声（模型要求）。
+    """
     result = subprocess.run(
-        [_ffmpeg_path(), "-y", "-v", "error", "-i", src, "-vn", "-ac", "1",
-         "-ar", str(SAMPLE_RATE), dst],
+        [_ffmpeg_path(), "-y", "-v", "error", "-i", src, "-vn", "-ac", str(channels),
+         "-ar", str(sr), dst],
         capture_output=True, text=True,
     )
     if result.returncode != 0 or not os.path.isfile(dst):
@@ -234,6 +239,27 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
         strong = present
     lowest, highest = int(strong.min()), int(strong.max())
 
+    # 最高音出现的时间区间：前端据此高亮，避免最高音被中位数曲线抹平后
+    # 在块状图上只剩一个点甚至完全看不到。
+    valid_times = times[valid]
+    highest_hit = midi_round == highest
+    highest_times = np.sort(valid_times[highest_hit])
+    highest_segments = []
+    if highest_times.size:
+        gap = frame_dt * 4  # 允许 4 帧以内的间隙视为同一段
+        seg_start = seg_end = float(highest_times[0])
+        for t in highest_times[1:]:
+            t = float(t)
+            if t - seg_end <= gap:
+                seg_end = t
+            else:
+                highest_segments.append({"start": round(seg_start, 2),
+                                         "end": round(seg_end, 2)})
+                seg_start = seg_end = t
+        highest_segments.append({"start": round(seg_start, 2),
+                                 "end": round(seg_end, 2)})
+    highest_seconds = round(float(highest_hit.sum() * frame_dt), 1)
+
     mean_midi = float(np.mean(midi_all))
     mean_note = int(round(mean_midi))
 
@@ -279,6 +305,9 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
             "rangeHigh": _note_payload(range_high),
             "lowest": _note_payload(lowest),
             "highest": _note_payload(highest),
+            "highestMidi": int(highest),
+            "highestSegments": highest_segments,
+            "highestSeconds": highest_seconds,
             "mean": _note_payload(mean_note),
             "meanHz": round(float(librosa.midi_to_hz(mean_midi)), 1),
             "meanMidi": round(mean_midi, 2),
@@ -293,8 +322,9 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
 
 
 def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
-            on_download=None, on_pitch=None) -> dict:
-    """完整流程：下载 → 转码 → 高通 → 音高检测 → 汇总。"""
+            on_download=None, on_pitch=None, on_separate=None,
+            on_model=None) -> dict:
+    """完整流程：下载 → 转码 →（可选人声分离）→ 高通 → 音高检测 → 汇总。"""
     import tempfile
 
     if mode not in MODES:
@@ -304,7 +334,27 @@ def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
     try:
         info, src = download_audio(url, workdir, cookies_text, on_progress=on_download)
         wav = os.path.join(workdir, "audio.wav")
-        to_wav(src, wav)
+
+        if mode == MODE_VOCALS:
+            # 人声分离模型要求 44.1 kHz 立体声
+            from vocal_separator import SeparationError, separate_vocals
+
+            sep_input = os.path.join(workdir, "sep_input.wav")
+            to_wav(src, sep_input, sr=44100, channels=2)
+            try:
+                separate_vocals(
+                    sep_input, wav,
+                    on_progress=on_separate, on_model_progress=on_model,
+                )
+            except SeparationError as exc:
+                raise AnalysisError(str(exc)) from exc
+            os.remove(sep_input)
+            # 分离出的人声是 44.1 kHz 立体声，检测前降回 22.05 kHz 单声道
+            vocal_mono = os.path.join(workdir, "vocal_mono.wav")
+            to_wav(wav, vocal_mono, sr=SAMPLE_RATE, channels=1)
+            os.replace(vocal_mono, wav)
+        else:
+            to_wav(src, wav)
 
         y, sr = librosa.load(wav, sr=SAMPLE_RATE, mono=True)
         if y.size == 0:
@@ -312,7 +362,7 @@ def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
         duration = float(len(y) / sr)
 
         y = prepare_signal(y, sr, mode)
-        fmin = FMIN_MELODY if mode == MODE_MELODY else FMIN
+        fmin = FMIN_MELODY if mode in (MODE_MELODY, MODE_VOCALS) else FMIN
         f0, voiced, times = detect_pitch(y, sr, fmin=fmin, on_progress=on_pitch)
         rms = librosa.feature.rms(
             y=y, frame_length=FRAME_LENGTH, hop_length=HOP_LENGTH, center=True
