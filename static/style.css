@@ -247,7 +247,37 @@ button:disabled { opacity: .55; cursor: wait; }
 .card-meta { font-size: 11px; color: var(--muted); }
 .card-meta b { color: var(--pink-deep); font-size: 13px; }
 
-#pitchChart { display: block; width: 100%; height: 320px; }
+.player { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.player audio { flex: 1; min-width: 0; height: 36px; }
+.jump-peak {
+  flex: none; padding: 8px 14px; border: 1px solid var(--pink);
+  border-radius: 999px; background: var(--pink-deep); color: #fff;
+  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: transform .15s, background .15s;
+}
+.jump-peak:hover { background: #d94f6d; transform: translateY(-1px); }
+.jump-peak:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+
+.chart-wrap { position: relative; }
+#pitchChart { display: block; width: 100%; height: 320px; cursor: crosshair; }
+.playhead {
+  position: absolute; top: 14px; bottom: 26px; width: 2px; z-index: 4;
+  pointer-events: none; background: rgba(107, 85, 96, .75);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.6);
+}
+.playhead::before {
+  content: ""; position: absolute; top: -4px; left: -3px;
+  width: 0; height: 0; border-left: 4px solid transparent;
+  border-right: 4px solid transparent; border-top: 5px solid rgba(107, 85, 96, .85);
+}
+.chart-tip {
+  position: absolute; z-index: 5; pointer-events: none;
+  padding: 6px 10px; border-radius: 8px; font-size: 11px; line-height: 1.5;
+  background: rgba(107, 85, 96, .92); color: #fff; white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(107, 85, 96, .25); transform: translate(-50%, -100%);
+}
+.chart-tip b { color: #ffd0da; font-size: 12px; }
+.chart-tip .tip-peak { color: #ff9db0; }
 .chart-legend { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
 
 .two-col { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; }
@@ -290,5 +320,8 @@ button:disabled { opacity: .55; cursor: wait; }
   .two-col .card + .card { margin-top: 12px; }
   .thumb { width: 96px; }
   #pitchChart { height: 260px; }
+  .player { flex-direction: column; align-items: stretch; }
+  .player audio { width: 100%; }
+  .jump-peak { align-self: flex-start; }
   .stat-value { font-size: 21px; }
 }

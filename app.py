@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import tempfile
 import threading
 import time
 import uuid
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_file, send_from_directory
 
 from analyzer import AnalysisError, analyze, validate_url, MODES
 
@@ -24,6 +27,15 @@ JOB_TTL = 3600  # 结果保留 1 小时
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 
+# 播放音频缓存：与结果同生命周期，过期后随 job 一起清理
+AUDIO_CACHE_DIR = os.path.join(tempfile.gettempdir(), "pitch_audio_cache")
+os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _audio_path(job_id: str) -> str:
+    return os.path.join(AUDIO_CACHE_DIR, f"{job_id}.mp3")
+
 
 def _update(job_id: str, **fields) -> None:
     with JOBS_LOCK:
@@ -38,6 +50,12 @@ def _prune() -> None:
                  if v["status"] in ("done", "error") and now - v["updatedAt"] > JOB_TTL]
         for key in stale:
             JOBS.pop(key, None)
+    # 锁外删除音频文件，避免阻塞
+    for key in stale:
+        try:
+            os.remove(_audio_path(key))
+        except OSError:
+            pass
 
 
 def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
@@ -70,7 +88,10 @@ def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
     try:
         _update(job_id, step=0, stepName=steps[0], progress=2, message="正在解析视频信息…")
         result = analyze(url, cookies, mode=mode, on_download=on_download,
-                         on_pitch=on_pitch, on_separate=on_separate, on_model=on_model)
+                         on_pitch=on_pitch, on_separate=on_separate, on_model=on_model,
+                         playback_path=_audio_path(job_id))
+        if os.path.isfile(_audio_path(job_id)):
+            result["audioUrl"] = f"/api/audio/{job_id}"
         done_step = 4 if vocals else 3
         _update(job_id, status="done", step=done_step, stepName=steps[done_step],
                 progress=100, message="分析完成", result=result)
@@ -91,7 +112,7 @@ def handle_preflight():
 @app.after_request
 def add_cors_headers(response):
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Range"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Access-Control-Max-Age"] = "86400"
     return response
@@ -150,6 +171,22 @@ def get_job(job_id: str):
     job.pop("createdAt", None)
     job.pop("updatedAt", None)
     return jsonify(job)
+
+
+@app.get("/api/audio/<job_id>")
+def get_audio(job_id: str):
+    """流式返回分析结果对应的原曲 mp3，支持 Range 以便拖动进度。"""
+    if not JOB_ID_RE.fullmatch(job_id):
+        return jsonify({"error": "无效的任务 ID。"}), 400
+    path = _audio_path(job_id)
+    if not os.path.isfile(path):
+        return jsonify({"error": "音频不存在或已过期。"}), 404
+    return send_file(
+        path,
+        mimetype="audio/mpeg",
+        conditional=True,  # 处理 If-Range / Range，支持拖动播放
+        max_age=0,
+    )
 
 
 if __name__ == "__main__":

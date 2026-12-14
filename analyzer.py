@@ -164,6 +164,22 @@ def to_wav(src: str, dst: str, *, sr: int = SAMPLE_RATE, channels: int = 1) -> N
         raise AnalysisError(f"音频转换失败：{result.stderr.strip()[:200] or 'FFmpeg 返回错误'}")
 
 
+def to_playback_mp3(src: str, dst: str) -> None:
+    """把下载的原音频转成适合网页播放的 128k 单声道 mp3。
+
+    用原曲（含伴奏）而非分离后的人声，方便用户对照歌词定位最高音。
+    单声道 + 128k 可显著减小体积，便于流式传输。
+    """
+    result = subprocess.run(
+        [_ffmpeg_path(), "-y", "-v", "error", "-i", src, "-vn",
+         "-ac", "1", "-codec:a", "libmp3lame", "-b:a", "128k", dst],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0 or not os.path.isfile(dst):
+        # 转码失败不应阻断音高分析，交由调用方忽略
+        raise AnalysisError(f"播放音频转码失败：{result.stderr.strip()[:200] or 'FFmpeg 返回错误'}")
+
+
 def prepare_signal(y: np.ndarray, sr: int, mode: str) -> np.ndarray:
     """人声/旋律模式先做高通滤波，削弱贝斯与底鼓对基频的干扰。"""
     if mode != MODE_MELODY:
@@ -323,8 +339,11 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
 
 def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
             on_download=None, on_pitch=None, on_separate=None,
-            on_model=None) -> dict:
-    """完整流程：下载 → 转码 →（可选人声分离）→ 高通 → 音高检测 → 汇总。"""
+            on_model=None, playback_path: str | None = None) -> dict:
+    """完整流程：下载 → 转码 →（可选人声分离）→ 高通 → 音高检测 → 汇总。
+
+    playback_path 若提供，会把原曲转码成 mp3 存到该路径供前端播放。
+    """
     import tempfile
 
     if mode not in MODES:
@@ -333,6 +352,14 @@ def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
     workdir = tempfile.mkdtemp(prefix="pitch_")
     try:
         info, src = download_audio(url, workdir, cookies_text, on_progress=on_download)
+
+        # 生成用于网页播放的音频（原曲，方便对照歌词）
+        if playback_path:
+            try:
+                to_playback_mp3(src, playback_path)
+            except AnalysisError:
+                pass  # 播放音频可选，失败不影响分析
+
         wav = os.path.join(workdir, "audio.wav")
 
         if mode == MODE_VOCALS:
