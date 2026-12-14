@@ -252,32 +252,48 @@ function renderPitchClasses(classes, topName) {
 /* ---------- 音高曲线 ---------- */
 
 /**
- * 把音高序列量化到半音，并把连续相同音高的采样合并成块。
- * 每块代表一段持续音高，避免只看曲线时把最高音误认为一个孤立尖点。
+ * 按时间分片统计主导音高，再把相邻同音高的片合并成块。
+ * 每块代表一小段时间内的稳定音高，避免逐帧抖动把图变成零散噪点。
  */
-function buildPitchBlocks(values) {
-  const blocks = [];
+function buildPitchBlocks(values, binCount = 90) {
   const n = values.length;
-  let i = 0;
-  while (i < n) {
-    if (values[i] == null) {
-      i += 1;
-      continue;
-    }
-    const start = i;
-    while (i < n && values[i] != null) i += 1;
+  const blocks = [];
+  const size = n / binCount;
+  for (let b = 0; b < binCount; b += 1) {
+    const start = Math.floor(b * size);
+    const end = Math.min(n, Math.floor((b + 1) * size)) - 1;
+    if (end < start) continue;
 
-    let midi = Math.round(values[start]);
-    let blockStart = start;
-    for (let j = start + 1; j < i; j += 1) {
-      const current = Math.round(values[j]);
-      if (current !== midi) {
-        blocks.push({ start: blockStart, end: j - 1, midi });
-        midi = current;
-        blockStart = j;
+    const counts = new Map();
+    let voiced = 0;
+    let sum = 0;
+    for (let i = start; i <= end; i += 1) {
+      const value = values[i];
+      if (value == null) continue;
+      const note = Math.round(value);
+      counts.set(note, (counts.get(note) || 0) + 1);
+      voiced += 1;
+      sum += value;
+    }
+    if (!voiced) continue;
+
+    const mean = sum / voiced;
+    let midi = null;
+    let best = -1;
+    for (const [candidate, count] of counts) {
+      if (count > best
+        || (count === best && Math.abs(candidate - mean) < Math.abs(midi - mean))) {
+        best = count;
+        midi = candidate;
       }
     }
-    blocks.push({ start: blockStart, end: i - 1, midi });
+
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.midi === midi && prev.end >= start - size) {
+      prev.end = end;
+    } else {
+      blocks.push({ start, end, midi });
+    }
   }
   return blocks;
 }
@@ -356,7 +372,7 @@ function drawPitchChart() {
 
   const step = (W - pad.l - pad.r) / n;
   const semitoneHeight = (H - pad.t - pad.b) / (hi - lo);
-  const blockHeight = Math.max(3, Math.min(semitoneHeight * 0.72, 14));
+  const blockHeight = Math.max(4, Math.min(semitoneHeight * 0.8, 14));
   const topMidi = blocks.reduce((value, block) => Math.max(value, block.midi), -Infinity);
 
   const drawBlock = (block, fill, stroke) => {
@@ -407,6 +423,18 @@ function drawPitchChart() {
   ctx.fillStyle = "#d9425f";
   ctx.fillText(topLabel, W - pad.r, topY - 3);
 
+  // 最高音块上方再标一次音名，避免视线跳到右侧
+  ctx.textAlign = "center";
+  for (const block of blocks) {
+    if (block.midi !== topMidi) continue;
+    const left = Math.max(pad.l, x(block.start) - step / 2);
+    const right = Math.min(W - pad.r, x(block.end) + step / 2);
+    const labelX = (left + right) / 2;
+    const labelY = Math.max(pad.t + 8, topY - blockHeight / 2 - 5);
+    ctx.strokeText(midiNote(topMidi), labelX, labelY);
+    ctx.fillText(midiNote(topMidi), labelX, labelY);
+  }
+
   // 持续较长的块直接标出音名
   ctx.font = '8px "Noto Sans SC", system-ui, sans-serif';
   ctx.textAlign = "center";
@@ -415,7 +443,7 @@ function drawPitchChart() {
   for (const block of blocks) {
     const left = Math.max(pad.l, x(block.start) - step / 2);
     const right = Math.min(W - pad.r, x(block.end) + step / 2);
-    if (right - left < 34) continue;
+    if (right - left < 22) continue;
     const label = midiNote(block.midi);
     const centerX = (left + right) / 2;
     const centerY = y(block.midi);
