@@ -133,6 +133,17 @@ def has_cached_model() -> bool:
     return path.is_file() and path.stat().st_size >= MIN_MODEL_BYTES
 
 
+def release_session() -> None:
+    """释放已缓存的人声分离 InferenceSession，回收约 150 MB 内存。
+
+    人声分离与 RMVPE 音高模型都较大，串行使用时分离完立即释放，
+    避免两个模型同时驻留导致内存溢出。
+    """
+    global _session
+    with _session_lock:
+        _session = None
+
+
 def separate_vocals(
     wav_path: str,
     out_path: str,

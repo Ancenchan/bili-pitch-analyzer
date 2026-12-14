@@ -283,6 +283,27 @@ button:disabled { opacity: .55; cursor: wait; }
 .two-col { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; }
 .two-col .card { margin-top: 12px; }
 
+/* 识别出的音符表 */
+.notes-card { margin-top: 12px; }
+.notes-actions { display: flex; align-items: center; gap: 12px; }
+.dl-notes {
+  border: 1px solid var(--pink-line); background: #fff; color: var(--pink-deep);
+  font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 99px;
+  cursor: pointer; transition: background .2s, border-color .2s;
+}
+.dl-notes:hover:not(:disabled) { background: var(--pink-soft); border-color: var(--pink); }
+.dl-notes:disabled { opacity: .5; cursor: not-allowed; }
+.notes-table-wrap { max-height: 320px; overflow: auto; border: 1px solid var(--pink-line); border-radius: 12px; }
+.notes-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.notes-table th {
+  position: sticky; top: 0; background: var(--pink-soft); color: var(--pink-deep);
+  font-weight: 700; text-align: left; padding: 8px 12px; white-space: nowrap; z-index: 1;
+}
+.notes-table td { padding: 7px 12px; border-top: 1px solid #fbe4ea; color: var(--ink); }
+.notes-table .note-name-cell { font-weight: 700; color: var(--pink-deep); }
+.note-row.clickable { cursor: pointer; }
+.note-row.clickable:hover td { background: #fff5f7; }
+
 .bars { display: flex; flex-direction: column; gap: 9px; }
 .bar-row { display: grid; grid-template-columns: 44px 1fr 52px; align-items: center; gap: 10px; font-size: 12px; }
 .bar-note { font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }

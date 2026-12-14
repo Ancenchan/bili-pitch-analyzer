@@ -85,11 +85,19 @@ def _run_job(job_id: str, url: str, cookies: str, mode: str) -> None:
                 progress=round(start + ratio * span, 1),
                 message="正在逐帧检测音高…")
 
+    def on_pitch_model(ratio: float) -> None:
+        pitch_step = 3 if vocals else 2
+        _update(job_id, step=pitch_step, stepName=steps[pitch_step],
+                progress=round(50 + ratio * 12, 1),
+                message=f"首次使用，正在下载音高模型… {int(ratio * 100)}%")
+
     try:
         _update(job_id, step=0, stepName=steps[0], progress=2, message="正在解析视频信息…")
         result = analyze(url, cookies, mode=mode, on_download=on_download,
                          on_pitch=on_pitch, on_separate=on_separate, on_model=on_model,
+                         on_pitch_model=on_pitch_model,
                          playback_path=_audio_path(job_id))
+        result["jobId"] = job_id
         if os.path.isfile(_audio_path(job_id)):
             result["audioUrl"] = f"/api/audio/{job_id}"
         done_step = 4 if vocals else 3
@@ -171,6 +179,30 @@ def get_job(job_id: str):
     job.pop("createdAt", None)
     job.pop("updatedAt", None)
     return jsonify(job)
+
+
+@app.get("/api/notes/<job_id>.csv")
+def get_notes_csv(job_id: str):
+    """导出分析结果中的音符表为 CSV。"""
+    if not JOB_ID_RE.fullmatch(job_id):
+        return jsonify({"error": "无效的任务 ID。"}), 400
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job or job.get("status") != "done" or not job.get("result"):
+        return jsonify({"error": "结果不存在或已过期。"}), 404
+
+    from note_extractor import to_csv
+    notes = (job["result"].get("notes") or [])
+    csv_text = to_csv(notes)
+    title = (job["result"].get("video") or {}).get("title") or job_id
+    safe = re.sub(r'[\\/:*?"<>|\r\n]+', "_", title).strip()[:40] or job_id
+    from flask import Response
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={"Content-Disposition":
+                 f"attachment; filename*=UTF-8''{safe}_notes.csv"},
+    )
 
 
 @app.get("/api/audio/<job_id>")

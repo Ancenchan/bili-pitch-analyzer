@@ -220,6 +220,9 @@ function renderResult(result) {
     player.hidden = true;
   }
 
+  // 音符表需要用到 audioEl 做点击跳转，放在播放器初始化之后
+  renderNotesTable(result.notes || [], result.jobId);
+
   resultBox.hidden = false;
   requestAnimationFrame(drawPitchChart);
 }
@@ -244,6 +247,56 @@ function updatePlayhead() {
   if (px < pad.l || px > W - pad.r) { playheadEl.hidden = true; return; }
   playheadEl.hidden = false;
   playheadEl.style.left = `${px}px`;
+}
+
+/* 渲染识别出的音符表格，点击行跳转播放 */
+function renderNotesTable(notes, jobId) {
+  const card = document.querySelector("#notesCard");
+  const tbody = document.querySelector("#notesBody");
+  const dlBtn = document.querySelector("#downloadNotes");
+  tbody.innerHTML = "";
+  if (!notes.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  document.querySelector("#notesMeta").textContent = `共 ${notes.length} 个音符`;
+  dlBtn.disabled = !jobId;
+  dlBtn.onclick = () => {
+    if (jobId) window.open(`${API_BASE}/api/notes/${jobId}.csv`, "_blank");
+  };
+
+  notes.forEach((n, i) => {
+    const tr = document.createElement("tr");
+    tr.className = "note-row";
+    if (audioEl) tr.classList.add("clickable");
+    const cents = n.cents > 0 ? `+${n.cents}` : `${n.cents}`;
+    const cells = [
+      String(i + 1),
+      n.note || "–",
+      n.hz != null ? `${n.hz}` : "–",
+      `${cents}¢`,
+      fmtTime(n.start || 0),
+      fmtTime(n.end || 0),
+      `${n.duration_s != null ? n.duration_s : "–"}s`,
+    ];
+    cells.forEach((text, ci) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (ci === 1) td.classList.add("note-name-cell");
+      tr.appendChild(td);
+    });
+    if (audioEl) {
+      tr.title = "点击跳转播放";
+      tr.addEventListener("click", () => {
+        try {
+          audioEl.currentTime = Math.max(0, (n.start || 0) - 0.3);
+          audioEl.play().catch(() => {});
+        } catch (e) { /* ignore */ }
+      });
+    }
+    tbody.appendChild(tr);
+  });
 }
 
 function renderNoteBars(notes) {

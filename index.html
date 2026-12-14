@@ -39,7 +39,7 @@
           <button type="button" class="seg-btn" data-mode="vocals">AI 分离人声</button>
         </div>
       </div>
-      <p class="hint">人声优先会滤掉低频贝斯与鼓点，更接近演唱音域；全频段保留伴奏，结果会偏向低音；AI 分离人声会用模型真正剥离伴奏，只检测纯人声的最高音（首次使用需下载约 158 MB 模型，分离较慢）。</p>
+      <p class="hint">音高检测默认采用 <b>RMVPE</b> 歌声模型（首次使用需下载约 186 MB，之后会缓存），对气声和换音比传统算法更准。人声优先会滤掉低频贝斯与鼓点；全频段保留伴奏，结果会偏向低音；AI 分离人声会先用模型剥离伴奏，再检测纯人声的最高音（另需约 158 MB 分离模型，较慢）。</p>
 
       <details class="cookie-section">
         <summary>Cookie（可选 · 仅需登录的视频）</summary>
@@ -100,7 +100,24 @@
       </section>
     </div>
 
-    <p class="footnote">音高检测基于 pYIN 算法逐帧估计基频。混音、和声与伴奏会让结果偏向最突出的声部，数值仅供学习与参考，并非严格的乐理调性分析。</p>
+    <section class="card notes-card" id="notesCard" hidden>
+      <div class="card-head">
+        <h2>识别出的音符</h2>
+        <div class="notes-actions">
+          <span id="notesMeta" class="card-meta"></span>
+          <button type="button" id="downloadNotes" class="dl-notes">下载 CSV</button>
+        </div>
+      </div>
+      <div class="notes-table-wrap">
+        <table class="notes-table">
+          <thead><tr><th>#</th><th>音名</th><th>频率</th><th>音分偏差</th><th>开始</th><th>结束</th><th>时长</th></tr></thead>
+          <tbody id="notesBody"></tbody>
+        </table>
+      </div>
+      <p class="chart-legend">点击音符行可跳转到对应时间播放 · 音分偏差为正表示偏高、为负表示偏低</p>
+    </section>
+
+    <p class="footnote">音高检测默认基于 <b>RMVPE</b> 深度学习模型（针对歌声训练，对气声与换音更稳健），不可用时自动回退到 pYIN。混音、和声与伴奏仍可能影响结果，数值仅供学习与参考，并非严格的乐理调性分析。</p>
   </section>
 
   <p class="foot">请仅分析你有权使用的内容，并遵守 B 站服务条款与著作权相关规定。<br>分析在本地服务完成，音频不会长期保存。</p>

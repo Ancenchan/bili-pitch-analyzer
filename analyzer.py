@@ -30,6 +30,10 @@ MODE_FULL = "full"
 MODE_VOCALS = "vocals"  # AI 人声分离后只检测人声
 MODES = (MODE_MELODY, MODE_FULL, MODE_VOCALS)
 
+# 音高引擎：RMVPE（深度学习，默认）与 pYIN（自相关，回退）
+ENGINE_RMVPE = "rmvpe"
+ENGINE_PYIN = "pyin"
+
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 USER_AGENT = (
@@ -216,6 +220,23 @@ def detect_pitch(y: np.ndarray, sr: int, fmin: float = FMIN, on_progress=None):
     )
 
 
+def detect_pitch_rmvpe(y: np.ndarray, sr: int, on_progress=None, on_model=None):
+    """用 RMVPE 深度学习模型检测音高，返回 (f0, voiced, times)。
+
+    失败时抛出 RMVPEError，由调用方决定是否回退到 pYIN。
+    """
+    from rmvpe_pitch import RMVPEError, track
+    try:
+        f0, voiced, times, _confidence = track(
+            y, sr, on_progress=on_progress, on_model_progress=on_model,
+        )
+        return f0, voiced, times
+    except RMVPEError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 推理异常也应能回退
+        raise RMVPEError(f"RMVPE 推理失败：{exc}") from exc
+
+
 def note_name(midi: int) -> str:
     return f"{NOTE_NAMES[int(midi) % 12]}{int(midi) // 12 - 1}"
 
@@ -280,12 +301,25 @@ def _unfold_octave_ghosts(midi_round: np.ndarray, max_run: int) -> np.ndarray:
     return out
 
 
-def summarize(times, f0, voiced, rms, duration, sr) -> dict:
-    """把逐帧结果汇总成前端需要的统计信息。"""
-    frame_dt = HOP_LENGTH / sr
-    rms_at = rms[np.clip(np.round(times * sr / HOP_LENGTH).astype(int), 0, len(rms) - 1)]
-    gate = float(np.percentile(rms_at, 99)) - 40.0  # 忽略比峰值低 40 dB 以上的静音
-    valid = voiced & np.isfinite(f0) & (rms_at > gate)
+def summarize(times, f0, voiced, rms, duration, sr, use_rms_gate=True) -> dict:
+    """把逐帧结果汇总成前端需要的统计信息。
+
+    use_rms_gate=False 时（RMVPE 自带清浊判断）跳过 RMS 门限，
+    避免气声/弱唱被误当作静音剔除。
+    """
+    # 帧间隔由 times 推断，兼容 RMVPE(10ms) 与 pYIN(23ms) 两种帧率
+    if len(times) >= 2:
+        frame_dt = float(np.median(np.diff(times)))
+    else:
+        frame_dt = HOP_LENGTH / sr
+    rms_idx = np.clip(np.round(times / frame_dt).astype(int), 0, len(rms) - 1)
+    rms_at = rms[rms_idx]
+    if use_rms_gate:
+        gate = float(np.percentile(rms_at, 99)) - 40.0  # 忽略比峰值低 40 dB 以上的静音
+        valid = voiced & np.isfinite(f0) & (rms_at > gate)
+    else:
+        # RMVPE 已用 salience 置信度 + 频率范围做过清浊判断
+        valid = voiced & np.isfinite(f0)
     if int(valid.sum()) < 10:
         raise AnalysisError("没能从音频中检测到稳定音高，可能是纯环境音或噪声。")
 
@@ -379,6 +413,13 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
 
     voiced_ratio = float(valid.sum() / len(f0) * 100)
 
+    # 音符提取：把连续音高曲线切成稳定的音符（音名/起止/时长/偏差）
+    try:
+        from note_extractor import extract as _extract_notes
+        notes = _extract_notes(valid_times, midi_clean, rms_at)
+    except Exception:  # noqa: BLE001 - 音符提取失败不影响核心统计
+        notes = []
+
     return {
         "summary": {
             "rangeLow": _note_payload(range_low),
@@ -398,15 +439,19 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
         "topNotes": top_notes,
         "pitchClasses": pitch_classes,
         "timeline": {"count": n, "values": timeline},
+        "notes": notes,
     }
 
 
 def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
             on_download=None, on_pitch=None, on_separate=None,
-            on_model=None, playback_path: str | None = None) -> dict:
+            on_model=None, on_pitch_model=None,
+            playback_path: str | None = None) -> dict:
     """完整流程：下载 → 转码 →（可选人声分离）→ 高通 → 音高检测 → 汇总。
 
-    playback_path 若提供，会把原曲转码成 mp3 存到该路径供前端播放。
+    on_model 报告人声分离模型下载进度；on_pitch_model 报告 RMVPE 音高模型
+    下载进度（未提供时回退到 on_model）。playback_path 若提供，会把原曲
+    转码成 mp3 存到该路径供前端播放。
     """
     import tempfile
 
@@ -452,15 +497,50 @@ def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
             raise AnalysisError("音频为空，无法分析。")
         duration = float(len(y) / sr)
 
-        y = prepare_signal(y, sr, mode)
+        # 人声分离模型与 RMVPE 模型都较大，串行使用：分离完立即释放，
+        # 避免两个模型同时驻留导致 Render 免费层（512 MB）OOM。
+        if mode == MODE_VOCALS:
+            try:
+                import vocal_separator
+                vocal_separator.release_session()
+            except Exception:
+                pass
+
         fmin = FMIN_MELODY if mode in (MODE_MELODY, MODE_VOCALS) else FMIN
-        f0, voiced, times = detect_pitch(y, sr, fmin=fmin, on_progress=on_pitch)
+        engine = ENGINE_RMVPE
+        use_rms_gate = False
+        try:
+            if os.environ.get("PITCH_DISABLE_RMVPE", "").lower() in ("1", "true", "yes"):
+                raise AnalysisError("RMVPE 已通过环境变量禁用")
+            # RMVPE 用 16 kHz 内部重采样，输入保留原始信号（模型对伴奏更稳健）。
+            f0, voiced, times = detect_pitch_rmvpe(
+                y, sr, on_progress=on_pitch,
+                on_model=on_pitch_model if on_pitch_model else on_model,
+            )
+        except Exception as exc:  # noqa: BLE001 - 任何 RMVPE 异常都降级到 pYIN
+            import logging
+            logging.getLogger(__name__).warning("RMVPE 不可用，回退到 pYIN：%s", exc)
+            engine = ENGINE_PYIN
+            use_rms_gate = True
+            y_det = prepare_signal(y, sr, mode)
+            f0, voiced, times = detect_pitch(y_det, sr, fmin=fmin, on_progress=on_pitch)
+        finally:
+            # 检测完成后释放 RMVPE 会话，回收内存
+            try:
+                import rmvpe_pitch
+                rmvpe_pitch.release_session()
+            except Exception:
+                pass
+
         rms = librosa.feature.rms(
             y=y, frame_length=FRAME_LENGTH, hop_length=HOP_LENGTH, center=True
         )[0]
 
-        result = summarize(times, f0, voiced, rms, duration, sr)
+        result = summarize(
+            times, f0, voiced, rms, duration, sr, use_rms_gate=use_rms_gate
+        )
         result["mode"] = mode
+        result["engine"] = engine
         result["video"] = {
             "title": info.get("title") or "未命名视频",
             "uploader": info.get("uploader") or info.get("channel") or "",

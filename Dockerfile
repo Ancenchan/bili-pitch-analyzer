@@ -12,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY app.py analyzer.py vocal_separator.py ./
+COPY app.py analyzer.py vocal_separator.py rmvpe_pitch.py note_extractor.py ./
 COPY index.html ./
 COPY static ./static
 
