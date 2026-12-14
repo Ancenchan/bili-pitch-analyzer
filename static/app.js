@@ -250,6 +250,70 @@ function renderPitchClasses(classes, topName) {
 }
 
 /* ---------- 音高曲线 ---------- */
+
+/**
+ * 找出音高曲线上的波峰与波谷。
+ * 先做滑动平均平滑以抑制颤音抖动，再按最小起伏（半音）过滤微小波动。
+ */
+function findExtrema(values, radius = 2, minProminence = 0.6) {
+  const result = [];
+  const n = values.length;
+  let i = 0;
+  while (i < n) {
+    if (values[i] == null) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < n && values[i] != null) i += 1;
+    const len = i - start;
+    if (len < 3) continue;
+    // 片段过短时缩小平滑窗口，避免把起止边缘误判为极值
+    const smoothRadius = Math.max(1, Math.min(radius, Math.floor((len - 1) / 4)));
+
+    const prefix = [0];
+    for (let j = 0; j < len; j += 1) prefix.push(prefix[j] + values[start + j]);
+    const smooth = [];
+    for (let j = 0; j < len; j += 1) {
+      const a = Math.max(0, j - smoothRadius);
+      const b = Math.min(len - 1, j + smoothRadius);
+      smooth.push((prefix[b + 1] - prefix[a]) / (b - a + 1));
+    }
+
+    const turns = [];
+    for (let j = 1; j < len - 1; j += 1) {
+      const prev = smooth[j - 1];
+      const cur = smooth[j];
+      const next = smooth[j + 1];
+      if (cur > prev && cur >= next) turns.push({ j, value: cur, type: "peak" });
+      else if (cur < prev && cur <= next) turns.push({ j, value: cur, type: "trough" });
+    }
+
+    // 波峰与波谷交替保留；起伏不足的微小抖动丢弃
+    let anchor = null;
+    const keep = (turn) => result.push({
+      idx: start + turn.j,
+      midi: values[start + turn.j],
+      type: turn.type,
+    });
+    for (const turn of turns) {
+      if (!anchor) {
+        anchor = turn;
+      } else if (turn.type === anchor.type) {
+        const moreExtreme = turn.type === "peak"
+          ? turn.value > anchor.value
+          : turn.value < anchor.value;
+        if (moreExtreme) anchor = turn;
+      } else if (Math.abs(turn.value - anchor.value) >= minProminence) {
+        keep(anchor);
+        anchor = turn;
+      }
+    }
+    if (anchor) keep(anchor);
+  }
+  return result;
+}
+
 function drawPitchChart() {
   const canvas = document.querySelector("#pitchChart");
   if (!lastResult || !lastResult.timeline) return;
@@ -343,6 +407,52 @@ function drawPitchChart() {
   }
   ctx.stroke();
   ctx.globalAlpha = 1;
+
+  // 波峰 / 波谷：圆点标记并标注音名
+  const extrema = findExtrema(values);
+  const labelBoxes = [];
+  ctx.font = '9px "Noto Sans SC", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 3;
+  for (const point of extrema) {
+    const px = x(point.idx);
+    const py = y(point.midi);
+    const isPeak = point.type === "peak";
+
+    ctx.beginPath();
+    ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = isPeak ? "#ff5f7e" : "#4c9fe0";
+    ctx.fill();
+
+    // 依次尝试由近到远的位置，避免相邻音名互相遮挡
+    const label = midiNote(Math.round(point.midi));
+    const halfWidth = ctx.measureText(label).width / 2 + 2;
+    const direction = isPeak ? -1 : 1;
+    let labelY = null;
+    for (const offset of [10, 22, 34]) {
+      const candidate = py + direction * offset;
+      if (candidate < pad.t + 5 || candidate > H - pad.b - 5) continue;
+      const box = {
+        l: px - halfWidth, r: px + halfWidth,
+        t: candidate - 5, b: candidate + 5,
+      };
+      const overlap = labelBoxes.some(
+        (b) => !(box.r < b.l || box.l > b.r || box.b < b.t || box.t > b.b),
+      );
+      if (!overlap) {
+        labelY = candidate;
+        labelBoxes.push(box);
+        break;
+      }
+    }
+    if (labelY == null) continue;
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.strokeText(label, px, labelY);
+    ctx.fillStyle = isPeak ? "#d9425f" : "#2f7fc1";
+    ctx.fillText(label, px, labelY);
+  }
 }
 
 let resizeTimer = null;
