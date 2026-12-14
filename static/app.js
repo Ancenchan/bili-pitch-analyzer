@@ -252,11 +252,11 @@ function renderPitchClasses(classes, topName) {
 /* ---------- 音高曲线 ---------- */
 
 /**
- * 找出音高曲线上的波峰与波谷。
- * 先做滑动平均平滑以抑制颤音抖动，再按最小起伏（半音）过滤微小波动。
+ * 把音高序列量化到半音，并把连续相同音高的采样合并成块。
+ * 每块代表一段持续音高，避免只看曲线时把最高音误认为一个孤立尖点。
  */
-function findExtrema(values, radius = 2, minProminence = 0.6) {
-  const result = [];
+function buildPitchBlocks(values) {
+  const blocks = [];
   const n = values.length;
   let i = 0;
   while (i < n) {
@@ -266,52 +266,20 @@ function findExtrema(values, radius = 2, minProminence = 0.6) {
     }
     const start = i;
     while (i < n && values[i] != null) i += 1;
-    const len = i - start;
-    if (len < 3) continue;
-    // 片段过短时缩小平滑窗口，避免把起止边缘误判为极值
-    const smoothRadius = Math.max(1, Math.min(radius, Math.floor((len - 1) / 4)));
 
-    const prefix = [0];
-    for (let j = 0; j < len; j += 1) prefix.push(prefix[j] + values[start + j]);
-    const smooth = [];
-    for (let j = 0; j < len; j += 1) {
-      const a = Math.max(0, j - smoothRadius);
-      const b = Math.min(len - 1, j + smoothRadius);
-      smooth.push((prefix[b + 1] - prefix[a]) / (b - a + 1));
-    }
-
-    const turns = [];
-    for (let j = 1; j < len - 1; j += 1) {
-      const prev = smooth[j - 1];
-      const cur = smooth[j];
-      const next = smooth[j + 1];
-      if (cur > prev && cur >= next) turns.push({ j, value: cur, type: "peak" });
-      else if (cur < prev && cur <= next) turns.push({ j, value: cur, type: "trough" });
-    }
-
-    // 波峰与波谷交替保留；起伏不足的微小抖动丢弃
-    let anchor = null;
-    const keep = (turn) => result.push({
-      idx: start + turn.j,
-      midi: values[start + turn.j],
-      type: turn.type,
-    });
-    for (const turn of turns) {
-      if (!anchor) {
-        anchor = turn;
-      } else if (turn.type === anchor.type) {
-        const moreExtreme = turn.type === "peak"
-          ? turn.value > anchor.value
-          : turn.value < anchor.value;
-        if (moreExtreme) anchor = turn;
-      } else if (Math.abs(turn.value - anchor.value) >= minProminence) {
-        keep(anchor);
-        anchor = turn;
+    let midi = Math.round(values[start]);
+    let blockStart = start;
+    for (let j = start + 1; j < i; j += 1) {
+      const current = Math.round(values[j]);
+      if (current !== midi) {
+        blocks.push({ start: blockStart, end: j - 1, midi });
+        midi = current;
+        blockStart = j;
       }
     }
-    if (anchor) keep(anchor);
+    blocks.push({ start: blockStart, end: i - 1, midi });
   }
-  return result;
+  return blocks;
 }
 
 function drawPitchChart() {
@@ -382,76 +350,79 @@ function drawPitchChart() {
     ctx.fillText(fmtTime((duration * i) / ticks), xx, H - pad.b + 7);
   }
 
-  // 音高轨迹
-  ctx.strokeStyle = "#ff8fa3";
-  ctx.lineWidth = 1.4;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.globalAlpha = 0.9;
-  ctx.beginPath();
-  let drawing = false;
-  for (let i = 0; i < n; i += 1) {
-    const v = values[i];
-    if (v == null) {
-      drawing = false;
-      continue;
-    }
-    const px = x(i);
-    const py = y(v);
-    if (!drawing) {
-      ctx.moveTo(px, py);
-      drawing = true;
-    } else {
-      ctx.lineTo(px, py);
-    }
-  }
-  ctx.stroke();
-  ctx.globalAlpha = 1;
+  // 音高块：每个方块代表一段持续音高
+  const blocks = buildPitchBlocks(values);
+  if (!blocks.length) return;
 
-  // 波峰 / 波谷：圆点标记并标注音名
-  const extrema = findExtrema(values);
-  const labelBoxes = [];
+  const step = (W - pad.l - pad.r) / n;
+  const semitoneHeight = (H - pad.t - pad.b) / (hi - lo);
+  const blockHeight = Math.max(3, Math.min(semitoneHeight * 0.72, 14));
+  const topMidi = blocks.reduce((value, block) => Math.max(value, block.midi), -Infinity);
+
+  const drawBlock = (block, fill, stroke) => {
+    const left = Math.max(pad.l, x(block.start) - step / 2);
+    const right = Math.min(W - pad.r, x(block.end) + step / 2);
+    const width = Math.max(2, right - left - 1);
+    const top = y(block.midi) - blockHeight / 2;
+    const radius = Math.min(3, blockHeight / 2, width / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(left, top, width, blockHeight, radius);
+    else ctx.rect(left, top, width, blockHeight);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  };
+
+  for (const block of blocks) {
+    drawBlock(block, "rgba(255, 143, 163, 0.5)", "rgba(255, 143, 163, 0.9)");
+  }
+  // 最高音用更深的颜色强调
+  for (const block of blocks) {
+    if (block.midi === topMidi) drawBlock(block, "rgba(224, 72, 95, 0.8)", "#d9425f");
+  }
+
+  // 最高音参考线与标注
+  const topY = y(topMidi);
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = "rgba(217, 66, 95, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad.l, topY);
+  ctx.lineTo(W - pad.r, topY);
+  ctx.stroke();
+  ctx.restore();
+
   ctx.font = '9px "Noto Sans SC", system-ui, sans-serif';
+  ctx.textAlign = "right";
+  ctx.textBaseline = "bottom";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+  const topLabel = `最高 ${midiNote(topMidi)}`;
+  ctx.strokeText(topLabel, W - pad.r, topY - 3);
+  ctx.fillStyle = "#d9425f";
+  ctx.fillText(topLabel, W - pad.r, topY - 3);
+
+  // 持续较长的块直接标出音名
+  ctx.font = '8px "Noto Sans SC", system-ui, sans-serif';
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineWidth = 3;
-  for (const point of extrema) {
-    const px = x(point.idx);
-    const py = y(point.midi);
-    const isPeak = point.type === "peak";
-
-    ctx.beginPath();
-    ctx.arc(px, py, 2.4, 0, Math.PI * 2);
-    ctx.fillStyle = isPeak ? "#ff5f7e" : "#4c9fe0";
-    ctx.fill();
-
-    // 依次尝试由近到远的位置，避免相邻音名互相遮挡
-    const label = midiNote(Math.round(point.midi));
-    const halfWidth = ctx.measureText(label).width / 2 + 2;
-    const direction = isPeak ? -1 : 1;
-    let labelY = null;
-    for (const offset of [10, 22, 34]) {
-      const candidate = py + direction * offset;
-      if (candidate < pad.t + 5 || candidate > H - pad.b - 5) continue;
-      const box = {
-        l: px - halfWidth, r: px + halfWidth,
-        t: candidate - 5, b: candidate + 5,
-      };
-      const overlap = labelBoxes.some(
-        (b) => !(box.r < b.l || box.l > b.r || box.b < b.t || box.t > b.b),
-      );
-      if (!overlap) {
-        labelY = candidate;
-        labelBoxes.push(box);
-        break;
-      }
-    }
-    if (labelY == null) continue;
-
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-    ctx.strokeText(label, px, labelY);
-    ctx.fillStyle = isPeak ? "#d9425f" : "#2f7fc1";
-    ctx.fillText(label, px, labelY);
+  for (const block of blocks) {
+    const left = Math.max(pad.l, x(block.start) - step / 2);
+    const right = Math.min(W - pad.r, x(block.end) + step / 2);
+    if (right - left < 34) continue;
+    const label = midiNote(block.midi);
+    const centerX = (left + right) / 2;
+    const centerY = y(block.midi);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.strokeText(label, centerX, centerY);
+    ctx.fillStyle = "#8f3048";
+    ctx.fillText(label, centerX, centerY);
   }
 }
 
