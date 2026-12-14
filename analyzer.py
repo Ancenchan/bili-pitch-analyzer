@@ -228,6 +228,58 @@ def _note_payload(midi: int) -> dict:
     }
 
 
+def _longest_run(mask: np.ndarray) -> int:
+    """返回布尔序列中最长连续 True 的长度（单位：帧）。"""
+    if mask.size == 0 or not mask.any():
+        return 0
+    # 在 False 处切段，取最长一段
+    padded = np.concatenate(([False], mask, [False]))
+    changes = np.diff(padded.astype(int))
+    starts = np.where(changes == 1)[0]
+    ends = np.where(changes == -1)[0]
+    return int((ends - starts).max()) if starts.size else 0
+
+
+def _unfold_octave_ghosts(midi_round: np.ndarray, max_run: int) -> np.ndarray:
+    """把"短暂跳到高八度又立刻掉回"的泛音鬼影整段折叠回低八度。
+
+    pYIN 在换音/气口瞬间偶发把基频锁到高八度泛音（如 C#5→E6→D#5）。
+    这类鬼影的特征是：一个**很短的连续高音段**，其紧邻的前后是低约一个
+    八度的真实音。按连续段处理（而非逐帧），整段一起折叠。
+    """
+    out = midi_round.copy()
+    n = len(out)
+    if n < 3:
+        return out
+
+    # 切成若干"音高相近（±1 半音）"的连续段
+    segments = []  # (start, end, representative_midi)
+    s = 0
+    for i in range(1, n + 1):
+        if i == n or abs(int(out[i]) - int(out[s])) > 2:
+            segments.append((s, i - 1, int(np.median(out[s:i]))))
+            s = i
+
+    for k, (a, b, mid) in enumerate(segments):
+        length = b - a + 1
+        if length > max_run:
+            continue  # 持续够久 → 视为真实音，不折叠
+        # 找前后相邻段（跳过极短的过渡段）
+        prev_mid = segments[k - 1][2] if k > 0 else None
+        next_mid = segments[k + 1][2] if k + 1 < len(segments) else None
+        # 若任一侧邻域比本段低约一个八度，判为泛音鬼影
+        ghost = False
+        for neighbor in (prev_mid, next_mid):
+            if neighbor is None:
+                continue
+            if 9 <= mid - neighbor <= 14:  # 本段高出一个八度左右
+                ghost = True
+                break
+        if ghost:
+            out[a:b + 1] = mid - 12
+    return out
+
+
 def summarize(times, f0, voiced, rms, duration, sr) -> dict:
     """把逐帧结果汇总成前端需要的统计信息。"""
     frame_dt = HOP_LENGTH / sr
@@ -238,7 +290,12 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
         raise AnalysisError("没能从音频中检测到稳定音高，可能是纯环境音或噪声。")
 
     midi_all = librosa.hz_to_midi(f0[valid])
-    midi_round = np.round(midi_all).astype(int)
+    # 先折叠"短暂高八度泛音鬼影"，避免把尾音收尾处的假高音当成最高音。
+    # 真实的高音会持续 0.3 秒以上； shorter 的高八度跳变多为泛音误锁。
+    ghost_max_run = max(6, int(round(0.30 / frame_dt)))
+    midi_clean = _unfold_octave_ghosts(np.round(midi_all).astype(int),
+                                       max_run=ghost_max_run)
+    midi_round = midi_clean
     counts = np.bincount(midi_round)
     frames = int(len(midi_round))
 
@@ -248,12 +305,19 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
     if range_high <= range_low:
         range_high = range_low + 1
 
-    # 极值只统计出现至少 3 帧的音，过滤单帧抖动
+    # 极值判定：用"最长连续持续帧数"而非"总出现帧数"。
+    # 真实演唱的音会连续持续多帧；泛音/窜扰只能凑出零散的少数帧。
+    # 门限约 0.10 秒（对 22.05kHz/512 hop ≈ 4~5 帧）。
+    min_run = max(3, int(round(0.10 / frame_dt)))
     present = np.nonzero(counts)[0]
-    strong = present[counts[present] >= 3]
-    if strong.size == 0:
-        strong = present
-    lowest, highest = int(strong.min()), int(strong.max())
+    sustained = np.array([m for m in present
+                          if _longest_run(midi_round == m) >= min_run])
+    if sustained.size == 0:
+        # 极端短音频：退化为出现帧数门控
+        sustained = present[counts[present] >= 2]
+    if sustained.size == 0:
+        sustained = present
+    lowest, highest = int(sustained.min()), int(sustained.max())
 
     # 最高音出现的时间区间：前端据此高亮，避免最高音被中位数曲线抹平后
     # 在块状图上只剩一个点甚至完全看不到。
@@ -276,7 +340,7 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
                                  "end": round(seg_end, 2)})
     highest_seconds = round(float(highest_hit.sum() * frame_dt), 1)
 
-    mean_midi = float(np.mean(midi_all))
+    mean_midi = float(np.mean(midi_clean))
     mean_note = int(round(mean_midi))
 
     # 音高（半音）出现次数 Top
@@ -306,7 +370,7 @@ def summarize(times, f0, voiced, rms, duration, sr) -> dict:
     buckets = np.clip((times[valid] / safe_duration * n).astype(int), 0, n - 1)
     sort_idx = np.argsort(buckets)
     sorted_buckets = buckets[sort_idx]
-    sorted_midi = midi_all[sort_idx]
+    sorted_midi = midi_clean[sort_idx]
     bounds = np.searchsorted(sorted_buckets, np.arange(n + 1))
     timeline = []
     for i in range(n):
