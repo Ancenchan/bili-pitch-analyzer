@@ -263,7 +263,7 @@ function renderNotesTable(notes, jobId) {
   document.querySelector("#notesMeta").textContent = `共 ${notes.length} 个音符`;
   dlBtn.disabled = !jobId;
   dlBtn.onclick = () => {
-    if (jobId) window.open(`${API_BASE}/api/notes/${jobId}.csv`, "_blank");
+    if (jobId) window.open(`${API_BASE}/api/notes?job=${encodeURIComponent(jobId)}`, "_blank");
   };
 
   notes.forEach((n, i) => {

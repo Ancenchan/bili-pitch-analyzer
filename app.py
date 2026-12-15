@@ -193,8 +193,10 @@ def get_job(job_id: str):
     return jsonify(job)
 
 
-@app.get("/api/notes/<job_id>.csv")
-def get_notes_csv(job_id: str):
+@app.get("/api/notes")
+def get_notes_csv():
+    """导出音符表 CSV。用查询参数而非 .csv 后缀，避开静态路由/代理拦截。"""
+    job_id = request.args.get("job", "")
     """导出分析结果中的音符表为 CSV。"""
     if not JOB_ID_RE.fullmatch(job_id):
         return jsonify({"error": "无效的任务 ID。"}), 400
