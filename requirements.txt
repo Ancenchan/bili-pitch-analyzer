@@ -6,3 +6,4 @@ librosa>=0.10.2
 yt-dlp
 onnxruntime>=1.16
 soundfile>=0.12
+soxr>=0.3
