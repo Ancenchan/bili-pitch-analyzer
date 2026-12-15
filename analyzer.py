@@ -524,13 +524,8 @@ def analyze(url: str, cookies_text: str, mode: str = MODE_MELODY,
             use_rms_gate = True
             y_det = prepare_signal(y, sr, mode)
             f0, voiced, times = detect_pitch(y_det, sr, fmin=fmin, on_progress=on_pitch)
-        finally:
-            # 检测完成后释放 RMVPE 会话，回收内存
-            try:
-                import rmvpe_pitch
-                rmvpe_pitch.release_session()
-            except Exception:
-                pass
+        # RMVPE 在独立子进程中执行，进程退出即释放全部模型内存，
+        # 主进程无需手动 release。
 
         rms = librosa.feature.rms(
             y=y, frame_length=FRAME_LENGTH, hop_length=HOP_LENGTH, center=True
