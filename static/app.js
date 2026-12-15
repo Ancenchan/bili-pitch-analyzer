@@ -249,6 +249,30 @@ function updatePlayhead() {
   playheadEl.style.left = `${px}px`;
 }
 
+/* 前端本地生成音符 CSV 并下载（不依赖后端端点，避免代理 502） */
+function downloadNotesCsv(notes) {
+  const header = ["序号", "音名", "频率Hz", "音分偏差", "开始秒", "结束秒", "时长秒"];
+  const esc = (v) => {
+    const s = String(v ?? "");
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = notes.map((n, i) => [
+    i + 1, n.note, n.hz, n.cents, n.start, n.end, n.duration_s,
+  ]);
+  const csv = "\ufeff" + [header, ...rows].map((r) => r.map(esc).join(",")).join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  const title = ((lastResult && lastResult.video && lastResult.video.title) || "notes")
+    .replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 40);
+  a.download = `${title || "notes"}_notes.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /* 渲染识别出的音符表格，点击行跳转播放 */
 function renderNotesTable(notes, jobId) {
   const card = document.querySelector("#notesCard");
@@ -261,10 +285,8 @@ function renderNotesTable(notes, jobId) {
   }
   card.hidden = false;
   document.querySelector("#notesMeta").textContent = `共 ${notes.length} 个音符`;
-  dlBtn.disabled = !jobId;
-  dlBtn.onclick = () => {
-    if (jobId) window.open(`${API_BASE}/api/notes?job=${encodeURIComponent(jobId)}`, "_blank");
-  };
+  dlBtn.disabled = false;
+  dlBtn.onclick = () => downloadNotesCsv(notes);
 
   notes.forEach((n, i) => {
     const tr = document.createElement("tr");
