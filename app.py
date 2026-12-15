@@ -135,7 +135,19 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok"})
+    # 暴露音高引擎版本，便于确认线上是否部署了最新代码。
+    try:
+        import rmvpe_pitch
+        engine_model = rmvpe_pitch.MODEL_FILENAME
+        model_cached = rmvpe_pitch.has_cached_model()
+    except Exception:
+        engine_model, model_cached = "unknown", False
+    return jsonify({
+        "status": "ok",
+        "engineModel": engine_model,
+        "modelCached": model_cached,
+        "revision": "fcpe-20261215",
+    })
 
 
 @app.post("/api/analyze")
