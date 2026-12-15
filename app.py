@@ -205,18 +205,26 @@ def get_notes_csv():
     if not job or job.get("status") != "done" or not job.get("result"):
         return jsonify({"error": "结果不存在或已过期。"}), 404
 
-    from note_extractor import to_csv
-    notes = (job["result"].get("notes") or [])
-    csv_text = to_csv(notes)
-    title = (job["result"].get("video") or {}).get("title") or job_id
-    safe = re.sub(r'[\\/:*?"<>|\r\n]+', "_", title).strip()[:40] or job_id
-    from flask import Response
-    return Response(
-        csv_text,
-        mimetype="text/csv",
-        headers={"Content-Disposition":
-                 f"attachment; filename*=UTF-8''{safe}_notes.csv"},
-    )
+    try:
+        from note_extractor import to_csv
+        notes = (job["result"].get("notes") or [])
+        csv_text = to_csv(notes)
+        title = (job["result"].get("video") or {}).get("title") or job_id
+        # filename* 必须用纯 ASCII 百分号编码，中文标题直接放进 header
+        # 会让部分 WSGI/代理层返回 502。
+        from urllib.parse import quote
+        safe = re.sub(r'[\\/:*?"<>|\r\n]+', "_", title).strip()[:40] or job_id
+        encoded = quote(safe, safe="") or job_id
+        from flask import Response
+        return Response(
+            csv_text,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition":
+                     f"attachment; filename*=UTF-8''{encoded}_notes.csv"},
+        )
+    except Exception as exc:  # noqa: BLE001 - 暴露错误，避免 worker 崩溃成 502
+        app.logger.exception("CSV 导出失败")
+        return jsonify({"error": f"CSV 导出失败：{exc}"}), 500
 
 
 @app.get("/api/audio/<job_id>")
