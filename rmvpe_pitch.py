@@ -155,14 +155,16 @@ def _local_average_cents(salience: np.ndarray, width: int = 4) -> np.ndarray:
     峰值附近 ±width 个 bin 做 salience 加权平均；越界 bin 用 clip 处理
     （而非 pad 零），避免边界处 f0 跳变。
     """
-    sal = salience.astype(np.float64)
+    # 用 float32 计算：float64 会给 20778×360 的 salience 复制出 60MB 副本。
+    sal = salience.astype(np.float32, copy=False)
     k = sal.shape[1]
+    cents32 = CENTS.astype(np.float32)
     idx = np.clip(
         sal.argmax(axis=1)[:, None] + np.arange(-width, width + 1)[None, :],
         0, k - 1,
     )
     weights = np.maximum(np.take_along_axis(sal, idx, axis=1), 0.0)
-    return (weights * CENTS[idx]).sum(axis=1) / np.maximum(weights.sum(axis=1), 1e-12)
+    return (weights * cents32[idx]).sum(axis=1) / np.maximum(weights.sum(axis=1), 1e-12)
 
 
 def _resample(y: np.ndarray, sr: int) -> np.ndarray:
