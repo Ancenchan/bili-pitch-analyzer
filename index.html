@@ -81,12 +81,23 @@
         <audio id="audio" preload="metadata" controls></audio>
         <button type="button" id="jumpPeak" class="jump-peak">跳到最高音</button>
       </div>
-      <div class="chart-wrap" id="chartWrap">
-        <canvas id="pitchChart" aria-label="音高随时间变化的块状图"></canvas>
-        <div id="playhead" class="playhead" hidden></div>
-        <div id="chartTip" class="chart-tip" hidden></div>
+      <div class="chart-tools">
+        <span class="zoom-label">缩放</span>
+        <button type="button" class="zoom-btn" id="zoomOut" aria-label="缩小">−</button>
+        <input type="range" id="zoomRange" min="0" max="7" step="1" value="0" aria-label="缩放比例">
+        <button type="button" class="zoom-btn" id="zoomIn" aria-label="放大">＋</button>
+        <span class="zoom-value" id="zoomValue">1×</span>
+        <button type="button" class="zoom-fit" id="zoomFit">整首</button>
+        <span class="zoom-hint">Ctrl + 滚轮缩放 · 放大后可横向拖动滚动条</span>
       </div>
-      <p class="chart-legend">横轴：时间 · 纵轴：音高 · 每个方块代表一小段时间的主导音高 · 鼠标悬停查看音名与时间，点击色块跳转播放 · 淡红带与深红块标出最高音</p>
+      <div class="chart-scroll" id="chartScroll">
+        <div class="chart-wrap" id="chartWrap">
+          <canvas id="pitchChart" aria-label="音高随时间变化的块状图"></canvas>
+          <div id="playhead" class="playhead" hidden></div>
+          <div id="chartTip" class="chart-tip" hidden></div>
+        </div>
+      </div>
+      <p class="chart-legend">横轴：时间 · 纵轴：音高 · 每个方块代表一个小段时间的主导音高 · 默认整首一页预览，放大后可看清每个音符与音名 · 鼠标悬停查看音名与时间，点击色块跳转播放 · 淡红带与深红块标出最高音</p>
     </section>
 
     <div class="two-col">

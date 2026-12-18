@@ -28,6 +28,9 @@ let peakMidi = null;
 let audioEl = null;
 let playheadEl = null;
 let mode = "melody";
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12];
+let zoomIndex = 0;           // 当前缩放档位（索引 ZOOM_STEPS）
+let chartZoom = 1;           // 当前缩放倍数（整首适配 = 1）
 
 /* ---------- 分析模式 ---------- */
 modeGroup.addEventListener("click", (event) => {
@@ -223,6 +226,13 @@ function renderResult(result) {
   // 音符表需要用到 audioEl 做点击跳转，放在播放器初始化之后
   renderNotesTable(result.notes || [], result.jobId);
 
+  // 新结果回到整首概览视图
+  zoomIndex = 0;
+  chartZoom = 1;
+  syncZoomUI();
+  const scrollerInit = document.querySelector("#chartScroll");
+  if (scrollerInit) scrollerInit.scrollLeft = 0;
+
   resultBox.hidden = false;
   requestAnimationFrame(drawPitchChart);
 }
@@ -233,11 +243,12 @@ function jumpToPeak() {
   const start = Math.max(0, peakSegments[0].start - 1.5);
   try {
     audioEl.currentTime = start;
+    revealTime(start);
     audioEl.play().catch(() => {});
   } catch (e) { /* ignore */ }
 }
 
-/* 更新播放进度竖线位置 */
+/* 更新播放进度竖线位置，并在放大后让视口跟随播放 */
 function updatePlayhead() {
   if (!audioEl || !playheadEl || !chartGeom) return;
   const t = audioEl.currentTime;
@@ -247,6 +258,33 @@ function updatePlayhead() {
   if (px < pad.l || px > W - pad.r) { playheadEl.hidden = true; return; }
   playheadEl.hidden = false;
   playheadEl.style.left = `${px}px`;
+  if (chartZoom > 1 && audioEl && !audioEl.paused) followPlayhead(px);
+}
+
+/* 放大状态下播放到视口外时，平滑滚动让播放线保持可见 */
+function followPlayhead(px) {
+  const scroller = document.querySelector("#chartScroll");
+  if (!scroller) return;
+  const viewW = scroller.clientWidth;
+  const left = scroller.scrollLeft;
+  const margin = 60;
+  if (px < left + margin || px > left + viewW - margin) {
+    const target = Math.max(0, Math.min(px - viewW * 0.35, scroller.scrollWidth - viewW));
+    scroller.scrollTo({ left: target, behavior: "smooth" });
+  }
+}
+
+/* 把指定时间点滚到放大后的可视区域内（点击色块 / 音符行跳转时使用） */
+function revealTime(seconds) {
+  if (!chartGeom || chartZoom <= 1) return;
+  const scroller = document.querySelector("#chartScroll");
+  if (!scroller) return;
+  const { duration, x0, x1 } = chartGeom;
+  if (!duration) return;
+  const px = x0 + (seconds / duration) * (x1 - x0);
+  const viewW = scroller.clientWidth;
+  const target = Math.max(0, Math.min(px - viewW * 0.4, scroller.scrollWidth - viewW));
+  scroller.scrollTo({ left: target, behavior: "smooth" });
 }
 
 /* 前端本地生成音符 CSV 并下载（不依赖后端端点，避免代理 502） */
@@ -312,7 +350,9 @@ function renderNotesTable(notes, jobId) {
       tr.title = "点击跳转播放";
       tr.addEventListener("click", () => {
         try {
-          audioEl.currentTime = Math.max(0, (n.start || 0) - 0.3);
+          const t = Math.max(0, (n.start || 0) - 0.3);
+          audioEl.currentTime = t;
+          revealTime(t);
           audioEl.play().catch(() => {});
         } catch (e) { /* ignore */ }
       });
@@ -428,18 +468,25 @@ function drawPitchChart() {
   const n = values.length;
   if (!n) return;
 
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width) return;
+  const scroller = document.querySelector("#chartScroll");
+  const wrap = document.querySelector("#chartWrap");
+  if (!scroller || !scroller.clientWidth) return;
+
+  const viewW = scroller.clientWidth;
+  const W = Math.max(viewW, Math.round(viewW * chartZoom));
+  const H = canvas.clientHeight || parseFloat(getComputedStyle(canvas).height) || 320;
+
+  // 画布实际宽度随缩放变化，放大后在滚动容器内横向滚动
+  canvas.style.width = `${W}px`;
+  wrap.style.width = `${W}px`;
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(rect.width * dpr);
-  canvas.height = Math.round(rect.height * dpr);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
 
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, rect.width, rect.height);
+  ctx.clearRect(0, 0, W, H);
 
-  const W = rect.width;
-  const H = rect.height;
   const pad = { l: 40, r: 12, t: 14, b: 26 };
   const duration = lastResult.video?.duration || n;
 
@@ -493,7 +540,8 @@ function drawPitchChart() {
   // 时间刻度
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  const ticks = 5;
+  // 放大后按比例增加时间刻度数量，保证每格间距与概览时接近
+  const ticks = Math.max(5, Math.min(160, Math.round(5 * Math.min(chartZoom, 8))));
   for (let i = 0; i <= ticks; i += 1) {
     const xx = pad.l + (i / ticks) * (W - pad.l - pad.r);
     ctx.strokeStyle = "rgba(255, 211, 221, 0.35)";
@@ -505,11 +553,25 @@ function drawPitchChart() {
     ctx.fillText(fmtTime((duration * i) / ticks), xx, H - pad.b + 7);
   }
 
-  // 音高块：每个方块代表一段持续音高
-  const blocks = buildPitchBlocks(values);
+  // 音高块：概览用时间片聚合块；放大后改用后端提取的音符，逐音显示更清晰
+  const notes = (lastResult.notes || []).filter((nt) => nt && nt.midi != null);
+  let blocks;
+  if (notes.length && chartZoom >= 1.5) {
+    const d = Math.max(duration, 0.001);
+    blocks = notes.map((nt) => ({
+      start: Math.max(0, Math.min(n - 1, Math.round((nt.start / d) * n))),
+      end: Math.max(0, Math.min(n - 1, Math.round((nt.end / d) * n) - 1)),
+      midi: nt.midi,
+      t0: nt.start,
+      t1: nt.end,
+    })).filter((b) => b.end >= b.start);
+    if (!blocks.length) blocks = buildPitchBlocks(values, Math.max(90, Math.round(90 * chartZoom)));
+  } else {
+    blocks = buildPitchBlocks(values, Math.max(90, Math.round(90 * chartZoom)));
+  }
   const step = (W - pad.l - pad.r) / n;
   const semitoneHeight = (H - pad.t - pad.b) / (hi - lo);
-  const blockHeight = Math.max(4, Math.min(semitoneHeight * 0.8, 14));
+  const blockHeight = Math.max(4, Math.min(semitoneHeight * 0.8, chartZoom >= 2 ? 18 : 14));
 
   const blockLeft = (b) => Math.max(pad.l, x(b.start) - step / 2);
   const blockRight = (b) => Math.min(W - pad.r, x(b.end) + step / 2);
@@ -533,18 +595,22 @@ function drawPitchChart() {
     chartHits.push({
       left, right, top: cy - blockHeight / 2, bottom: cy + blockHeight / 2,
       midi: block.midi, note: midiNote(block.midi),
-      time: (block.start / n) * duration, isPeak: false,
+      time: block.t0 != null ? block.t0 : (block.start / n) * duration,
+      endTime: block.t1 != null ? block.t1 : null,
+      isPeak: false,
     });
   }
 
-  // 最长持续音名标注（非最高音）
-  ctx.font = '8px "Noto Sans SC", system-ui, sans-serif';
+  // 持续音名标注（非最高音）
+  const labelFont = chartZoom >= 2 ? 10 : 8;
+  const labelMinWidth = chartZoom >= 2 ? 18 : 22;
+  ctx.font = `${labelFont}px "Noto Sans SC", system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const block of blocks) {
     if (block.midi === peakMidi) continue;
     const width = blockRight(block) - blockLeft(block);
-    if (width < 22) continue;
+    if (width < labelMinWidth) continue;
     const cx = (blockLeft(block) + blockRight(block)) / 2;
     const cy = y(block.midi);
     strokeAndFillText(ctx, midiNote(block.midi), cx, cy, "#8f3048", "rgba(255,255,255,0.85)", 3);
@@ -561,7 +627,9 @@ function drawPitchChart() {
     chartHits.push({
       left, right, top: cy - blockHeight / 2, bottom: cy + blockHeight / 2,
       midi: peakMidi, note: midiNote(peakMidi),
-      time: (block.start / n) * duration, isPeak: true,
+      time: block.t0 != null ? block.t0 : (block.start / n) * duration,
+      endTime: block.t1 != null ? block.t1 : null,
+      isPeak: true,
     });
   }
 
@@ -578,7 +646,7 @@ function drawPitchChart() {
     chartHits.push({
       left, right: left + w, top: cy - blockHeight / 2, bottom: cy + blockHeight / 2,
       midi: peakMidi, note: midiNote(peakMidi),
-      time: seg.start, isPeak: true,
+      time: seg.start, endTime: seg.end, isPeak: true,
     });
   }
 
@@ -670,14 +738,18 @@ chartCanvas.addEventListener("mousemove", (event) => {
   const hit = hitTest(mx, my);
   if (!hit) { chartTip.hidden = true; return; }
 
-  const endT = hit.time + Math.max(0.5, (hit.right - hit.left) /
-    Math.max(1, chartGeom.x1 - chartGeom.x0) * chartGeom.duration);
+  const endT = hit.endTime != null
+    ? hit.endTime
+    : hit.time + Math.max(0.5, (hit.right - hit.left) /
+        Math.max(1, chartGeom.x1 - chartGeom.x0) * chartGeom.duration);
   const timeText = `${fmtTime(hit.time)} – ${fmtTime(endT)}`;
   const peakTag = hit.isPeak ? ' <span class="tip-peak">★ 最高音</span>' : "";
   chartTip.innerHTML = `<b>${hit.note}</b> · ${timeText}${peakTag}<br>点击跳转播放`;
   chartTip.hidden = false;
-  // 定位在鼠标上方，限制在容器内
-  const tipX = Math.max(60, Math.min(rect.width - 60, mx));
+  // 定位在鼠标上方，限制在当前可视区域内（放大横向滚动时依然不跑出视口）
+  const viewLeft = chartScroll.scrollLeft;
+  const viewW = chartScroll.clientWidth || rect.width;
+  const tipX = Math.max(viewLeft + 70, Math.min(viewLeft + viewW - 70, mx));
   chartTip.style.left = `${tipX}px`;
   chartTip.style.top = `${Math.max(30, my - 8)}px`;
 });
@@ -700,11 +772,80 @@ chartCanvas.addEventListener("click", (event) => {
   }
   try {
     audioEl.currentTime = Math.max(0, t);
+    revealTime(t);
     audioEl.play().catch(() => {});
   } catch (e) { /* ignore */ }
 });
 
 document.querySelector("#jumpPeak").addEventListener("click", jumpToPeak);
+
+/* ---------- 图表缩放 ---------- */
+const chartScroll = document.querySelector("#chartScroll");
+const zoomRange = document.querySelector("#zoomRange");
+const zoomValue = document.querySelector("#zoomValue");
+const zoomInBtn = document.querySelector("#zoomIn");
+const zoomOutBtn = document.querySelector("#zoomOut");
+const zoomFitBtn = document.querySelector("#zoomFit");
+
+function syncZoomUI() {
+  if (!zoomRange) return;
+  zoomRange.value = String(zoomIndex);
+  zoomValue.textContent = `${chartZoom}×`;
+  zoomOutBtn.disabled = zoomIndex <= 0;
+  zoomInBtn.disabled = zoomIndex >= ZOOM_STEPS.length - 1;
+  zoomFitBtn.disabled = zoomIndex === 0;
+}
+
+/* 切换缩放档位；anchorRatio 为缩放后希望保持在光标下的内容比例 */
+function setZoom(nextIndex, anchorRatio) {
+  const idx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, nextIndex));
+  if (idx === zoomIndex) return;
+  const scroller = chartScroll;
+  const ratio = anchorRatio != null
+    ? anchorRatio
+    : (scroller.scrollLeft + scroller.clientWidth / 2) / Math.max(1, scroller.scrollWidth);
+  zoomIndex = idx;
+  chartZoom = ZOOM_STEPS[zoomIndex];
+  drawPitchChart();
+  if (chartZoom > 1) {
+    const focus = anchorRatio != null
+      ? anchorRatio * scroller.scrollWidth - anchorRatio * scroller.clientWidth
+      : ratio * scroller.scrollWidth - scroller.clientWidth / 2;
+    scroller.scrollLeft = Math.max(0, Math.min(focus, scroller.scrollWidth - scroller.clientWidth));
+  } else {
+    scroller.scrollLeft = 0;
+  }
+  syncZoomUI();
+}
+
+zoomInBtn.addEventListener("click", () => setZoom(zoomIndex + 1));
+zoomOutBtn.addEventListener("click", () => setZoom(zoomIndex - 1));
+zoomFitBtn.addEventListener("click", () => setZoom(0));
+zoomRange.addEventListener("input", () => setZoom(Number(zoomRange.value)));
+
+// Ctrl + 滚轮（或触控板捏合）：以鼠标所在时间点为锚点缩放
+chartScroll.addEventListener("wheel", (event) => {
+  if (!event.ctrlKey && !event.metaKey) return;
+  if (!lastResult) return;
+  event.preventDefault();
+  const rect = chartScroll.getBoundingClientRect();
+  const offsetX = event.clientX - rect.left;
+  const ratio = (chartScroll.scrollLeft + offsetX) / Math.max(1, chartScroll.scrollWidth);
+  const dir = event.deltaY < 0 ? 1 : -1;
+  const next = zoomIndex + dir;
+  if (next < 0 || next >= ZOOM_STEPS.length) return;
+  zoomIndex = next;
+  chartZoom = ZOOM_STEPS[zoomIndex];
+  drawPitchChart();
+  chartScroll.scrollLeft = Math.max(
+    0,
+    Math.min(ratio * chartScroll.scrollWidth - offsetX,
+      chartScroll.scrollWidth - chartScroll.clientWidth)
+  );
+  syncZoomUI();
+}, { passive: false });
+
+syncZoomUI();
 
 const audioNode = document.querySelector("#audio");
 if (audioNode) {
